@@ -1,0 +1,121 @@
+server:
+  port: 8080
+
+spring:
+  cloud:
+    gateway:
+      discovery:
+        locator:
+          enabled: false
+          lower-case-service-id: true
+
+      # Keep the original Host header so redirects issued by the downstream
+      # services (e.g. redirect:/departments, redirect to /login) point back
+      # at the gateway instead of leaking the internal 8081/8082 ports.
+      default-filters:
+        - PreserveHostHeader
+        - DedupeResponseHeader=Access-Control-Allow-Credentials Access-Control-Allow-Origin, RETAIN_FIRST
+
+      globalcors:
+        cors-configurations:
+          '[/**]':
+            allowedOriginPatterns:
+              - "http://localhost:*"
+              - "http://127.0.0.1:*"
+            allowedMethods: [GET, POST, PUT, DELETE, OPTIONS]
+            allowedHeaders: "*"
+            allowCredentials: true
+            maxAge: 3600
+
+      routes:
+        # ---------- department-service ----------
+        - id: auth-service
+          uri: lb://DEPARTMENT-SERVICE
+          predicates:
+            - Path=/api/auth/**
+          filters:
+            - name: CircuitBreaker
+              args:
+                name: departmentCircuitBreaker
+                fallbackUri: forward:/fallback/department-service
+
+        - id: department-service-api
+          uri: lb://DEPARTMENT-SERVICE
+          predicates:
+            - Path=/api/departments/**
+          filters:
+            - name: Retry
+              args:
+                retries: 2
+                methods: GET
+                statuses: BAD_GATEWAY, SERVICE_UNAVAILABLE
+                backoff:
+                  firstBackoff: 100ms
+                  maxBackoff: 500ms
+                  factor: 2
+            - name: CircuitBreaker
+              args:
+                name: departmentCircuitBreaker
+                fallbackUri: forward:/fallback/department-service
+
+        - id: department-service-ui
+          uri: lb://DEPARTMENT-SERVICE
+          predicates:
+            - Path=/departments,/departments/**,/login
+          filters:
+            - name: CircuitBreaker
+              args:
+                name: departmentCircuitBreaker
+                fallbackUri: forward:/fallback/department-service
+
+        # ---------- employee-service ----------
+        - id: employee-service-api
+          uri: lb://EMPLOYEE-SERVICE
+          predicates:
+            - Path=/api/employees/**
+          filters:
+            - name: Retry
+              args:
+                retries: 2
+                methods: GET
+                statuses: BAD_GATEWAY, SERVICE_UNAVAILABLE
+                backoff:
+                  firstBackoff: 100ms
+                  maxBackoff: 500ms
+                  factor: 2
+            - name: CircuitBreaker
+              args:
+                name: employeeCircuitBreaker
+                fallbackUri: forward:/fallback/employee-service
+
+        - id: employee-service-ui
+          uri: lb://EMPLOYEE-SERVICE
+          predicates:
+            - Path=/employees,/employees/**
+          filters:
+            - name: CircuitBreaker
+              args:
+                name: employeeCircuitBreaker
+                fallbackUri: forward:/fallback/employee-service
+
+# Gateway-level JWT / authorisation (see JwtAuthenticationGlobalFilter)
+gateway:
+  security:
+    # false = every authenticated user keeps today's behaviour.
+    # true  = ROLE_USER is read-only, only ROLE_ADMIN can create/update/delete.
+    enforce-roles: false
+    login-path: /login
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: when-authorized
+
+logging:
+  level:
+    com.training.org: INFO
+    org.springframework.cloud.gateway: INFO
